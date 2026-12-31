@@ -279,22 +279,12 @@ class MITGNNDataModule(BaseDataModule):
         R_u2b = self.train_dataset.R_u2b
         R_b2i = self.train_dataset.R_b2i
         
-        # Create combined adjacency matrix using LIL format for efficient construction
-        combined_adj = sp.lil_matrix((total_nodes, total_nodes), dtype=np.float32)
-        
-        logger.info("Adding user-basket connections...")
-        # User-Basket connections
-        combined_adj[0:n_users, n_users:n_users+n_baskets] = R_u2b
-        combined_adj[n_users:n_users+n_baskets, 0:n_users] = R_u2b.T
-        
-        logger.info("Adding basket-item connections...")
-        # Basket-Item connections
-        combined_adj[n_users:n_users+n_baskets, n_users+n_baskets:] = R_b2i
-        combined_adj[n_users+n_baskets:, n_users:n_users+n_baskets] = R_b2i.T
-        
-        # Convert to CSR for efficient operations
-        logger.info("Converting to CSR format...")
-        combined_adj = combined_adj.tocsr()
+        # Built from the sparse blocks directly: filling a matrix by slices needs 18 GB on the multimodal data
+        combined_adj = sp.bmat([
+            [None, R_u2b, None],
+            [R_u2b.T, None, R_b2i],
+            [None, R_b2i.T, None],
+        ], format='csr', dtype=np.float32)
         
         # For combined matrices, original TensorFlow always:
         # 1. Adds self-loops: adj_mat + sp.eye(adj_mat.shape[0])
