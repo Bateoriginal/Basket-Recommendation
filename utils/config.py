@@ -170,6 +170,9 @@ class EvaluationConfig(BaseModel):
     top_k: List[int] = Field([5, 10, 20, 50])
     test_batch_size: int = Field(1000, description="Test batch size")
     eval_frequency: int = Field(1, description="Evaluation frequency")
+    filter_training_items: bool = Field(
+        True, description="Score only items the user has not bought in training"
+    )
     prediction_analysis: Optional[Dict[str, Any]] = Field(
         default_factory=lambda: {
             "enabled": False,

@@ -126,8 +126,9 @@ predictor = NextPurchasePredictor.from_checkpoint(config, data_module, "path/to/
 predictor.recommend(user_id=42, k=10)
 ```
 
-`--compare-baselines` counts repeat purchases as correct. The metrics logged during training leave out
-items the customer already bought, so the two sets of numbers are not comparable.
+`--compare-baselines` always counts repeat purchases as correct. Training metrics do so only when
+`evaluation.filter_training_items` is `false`, as in the `*_next.yaml` configs. When it is `true`, items
+the customer already bought are left out of both the ranking and the expected answers.
 
 ## ⚙️ Configuration
 

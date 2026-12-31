@@ -582,6 +582,7 @@ class UnifiedTrainer:
         # Step 2: For each user-basket pair, get full item rankings
         all_rankings = []
         all_ground_truths = []
+        evaluated_pairs = []
         
         # Process in batches for efficiency
         batch_size = 64
@@ -612,6 +613,11 @@ class UnifiedTrainer:
                 if getattr(self.config.evaluation, 'filter_training_items', True) and user_id in train_user_items:
                     user_training_items = set(train_user_items[user_id])
                     
+                    # Items that cannot be recommended must not count as misses either
+                    ground_truth_items = [i for i in ground_truth_items if i not in user_training_items]
+                    if not ground_truth_items:
+                        continue
+                    
                     # Create filtered item list (exclude training items)
                     candidate_items = []
                     candidate_scores = []
@@ -636,13 +642,14 @@ class UnifiedTrainer:
                 
                 all_rankings.append(item_rankings)
                 all_ground_truths.append(ground_truth_items)
+                evaluated_pairs.append((user_id, basket_id))
         
         # Step 3: Use prediction analyzer if enabled
         if self.prediction_analyzer.enabled:
             self.prediction_analyzer.analyze_predictions(
                 rankings=all_rankings,
                 ground_truths=all_ground_truths,
-                user_basket_pairs=user_basket_pairs,
+                user_basket_pairs=evaluated_pairs,
                 mode=mode,
                 epoch=self.current_epoch # add epoch
             )
