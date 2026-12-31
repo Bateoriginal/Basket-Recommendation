@@ -3,6 +3,7 @@
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
@@ -81,3 +82,11 @@ def test_final_test_and_test_mode_use_best_model(tmp_path, monkeypatch):
     best = torch.load(best_path)
     assert best["epoch"] == trainer.best_epoch == 1
     assert torch.equal(final_weights["user_embedding.weight"], best["model_state_dict"]["user_embedding.weight"])
+
+
+def test_trainer_loads_checkpoints_from_before_the_numpy_fix(tmp_path):
+    trainer = make_trainer(tmp_path)
+    old = tmp_path / "old.pth"
+    torch.save({"model_state_dict": trainer.model.state_dict(), "epoch": 4, "best_metric": np.float64(0.3)}, old)
+    trainer.load_checkpoint(str(old))
+    assert (trainer.current_epoch, trainer.best_metric) == (4, 0.3)

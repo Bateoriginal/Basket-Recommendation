@@ -20,6 +20,7 @@ import numpy as np
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
+from utils.checkpoint import load_checkpoint
 from utils.config import Config
 from utils.logger import MetricsLogger, TimedLogger
 from utils.reproducibility import get_device, setup_multi_gpu_environment
@@ -874,7 +875,7 @@ class UnifiedTrainer:
         if not checkpoint_path.exists():
             raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
         
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        checkpoint = load_checkpoint(checkpoint_path, self.device)
         
         # Load model state (handle DataParallel models)
         model_to_load = self.model.module if hasattr(self.model, 'module') else self.model
@@ -900,7 +901,7 @@ class UnifiedTrainer:
         if self.current_epoch >= self.config.training.test_start_epoch:
             if self.best_metric is not None:
                 # Report the model that was selected, not whichever epoch came last
-                checkpoint = torch.load(self.checkpoint_dir / "best_model.pth", map_location=self.device)
+                checkpoint = load_checkpoint(self.checkpoint_dir / "best_model.pth", self.device)
                 self._unwrap_model().load_state_dict(checkpoint['model_state_dict'])
                 logger.info(f"Testing best model from epoch {self.best_epoch}")
             logger.info("Performing final test evaluation")

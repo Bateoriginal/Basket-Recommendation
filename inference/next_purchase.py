@@ -21,23 +21,13 @@ import numpy as np
 import torch
 
 from data.base_data import is_validation_user
+from utils.checkpoint import load_checkpoint
 from utils.config import Config
 
 
 logger = logging.getLogger(__name__)
 
 METHODS = ("model", "history", "popular")
-
-
-def _load_checkpoint(path, device) -> Dict[str, Any]:
-    """Load a checkpoint without allowing arbitrary code to run from the file."""
-    if hasattr(torch.serialization, "safe_globals"):
-        # Older checkpoints store `best_metric` as a NumPy scalar.
-        numpy_core = getattr(np, "_core", None) or np.core
-        allowed = [numpy_core.multiarray.scalar, np.dtype, type(np.dtype("float64")), type(np.dtype("float32"))]
-        with torch.serialization.safe_globals(allowed):
-            return torch.load(path, map_location=device, weights_only=True)
-    return torch.load(path, map_location=device, weights_only=True)
 
 
 class NextPurchasePredictor:
@@ -77,7 +67,7 @@ class NextPurchasePredictor:
         if config.data.within_basket:
             raise ValueError("Next-purchase inference needs a config with data.within_basket: false")
 
-        checkpoint = _load_checkpoint(checkpoint_path, device)
+        checkpoint = load_checkpoint(checkpoint_path, device)
         variant = config.model.variant.lower()
         trained = checkpoint.get("config", {}).get("model", {}).get("variant", variant).lower()
         if trained != variant:
