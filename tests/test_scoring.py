@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from evaluator import UnifiedEvaluator
 from tests.test_next_purchase import N_ITEMS, N_USERS, make_predictor
+from run import find_checkpoint
 from trainer import UnifiedTrainer
 
 
@@ -58,3 +59,25 @@ def test_validation_and_test_customers_do_not_overlap(tmp_path, variant):
     )
     assert not val & test
     assert val | test == set(range(N_USERS))
+
+
+def test_final_test_and_test_mode_use_best_model(tmp_path, monkeypatch):
+    trainer = make_trainer(tmp_path)
+    trainer.config.training.epochs = 3
+    trainer.config.training.test_start_epoch = 2
+    recalls = iter([0.1, 0.9, 0.2])  # epoch 1 is the best
+    evaluate, final_weights = trainer.evaluate, {}
+
+    def fake_evaluate(mode="val"):
+        if mode == "val":
+            return {**evaluate("val"), "recall@20": next(recalls)}
+        final_weights.update({k: v.clone() for k, v in trainer.model.state_dict().items()})
+        return evaluate("test")
+
+    monkeypatch.setattr(trainer, "evaluate", fake_evaluate)
+    trainer.train()
+    best_path = find_checkpoint(trainer.config)
+    assert best_path.name == "best_model.pth"
+    best = torch.load(best_path)
+    assert best["epoch"] == trainer.best_epoch == 1
+    assert torch.equal(final_weights["user_embedding.weight"], best["model_state_dict"]["user_embedding.weight"])

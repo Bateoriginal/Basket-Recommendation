@@ -326,8 +326,8 @@ class UnifiedTrainer:
                     self.scheduler.step()
         
         # Final evaluation and save
-        self._final_evaluation()
         self._save_checkpoint(self.current_epoch, is_final=True)
+        self._final_evaluation()
         
         if self.tensorboard_writer:
             self.tensorboard_writer.close()
@@ -898,6 +898,11 @@ class UnifiedTrainer:
     def _final_evaluation(self) -> None:
         """Perform final evaluation on test set."""
         if self.current_epoch >= self.config.training.test_start_epoch:
+            if self.best_metric is not None:
+                # Report the model that was selected, not whichever epoch came last
+                checkpoint = torch.load(self.checkpoint_dir / "best_model.pth", map_location=self.device)
+                self._unwrap_model().load_state_dict(checkpoint['model_state_dict'])
+                logger.info(f"Testing best model from epoch {self.best_epoch}")
             logger.info("Performing final test evaluation")
             test_metrics = self.evaluate(mode="test")
             self.metrics_logger.log_evaluation_metrics(test_metrics, "test")

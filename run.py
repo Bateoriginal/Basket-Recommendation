@@ -225,6 +225,16 @@ def run_training(config, data_module, trainer, evaluator, device, args):
     logger.info("Training completed successfully")
 
 
+def find_checkpoint(config) -> Path:
+    """Return the best checkpoint in the output directory, or the final one if there is no best."""
+    checkpoint_dir = Path(config.get_output_directory()) / "checkpoints"
+    for name in ("best_model.pth", "final_model.pth"):
+        if (checkpoint_dir / name).exists():
+            logger.info(f"Using checkpoint: {checkpoint_dir / name}")
+            return checkpoint_dir / name
+    raise ValueError(f"No checkpoint found in {checkpoint_dir}. Pass one with --resume")
+
+
 def run_testing(config, data_module, trainer, evaluator, device, args):
     """
     Run testing pipeline.
@@ -246,19 +256,7 @@ def run_testing(config, data_module, trainer, evaluator, device, args):
         return
     
     # Load model checkpoint
-    checkpoint_path = args.resume
-    if not checkpoint_path:
-        # Look for latest checkpoint in output directory
-        output_dir = Path(config.get_output_directory())
-        checkpoint_dir = output_dir / "checkpoints"
-        if checkpoint_dir.exists():
-            checkpoints = list(checkpoint_dir.glob("*.pth"))
-            if checkpoints:
-                checkpoint_path = max(checkpoints, key=lambda x: x.stat().st_mtime)
-                logger.info(f"Using latest checkpoint: {checkpoint_path}")
-    
-    if not checkpoint_path:
-        raise ValueError("No checkpoint specified and no checkpoints found")
+    checkpoint_path = args.resume or find_checkpoint(config)
     
     # Set up trainer and load model
     trainer.setup(data_module, evaluator)
@@ -296,13 +294,7 @@ def run_inference(config, data_module, trainer, evaluator, device, args):
     logger.info("STARTING INFERENCE PIPELINE")
     logger.info("=" * 50)
     
-    checkpoint_path = args.resume
-    if not checkpoint_path:
-        checkpoint_dir = Path(config.get_output_directory()) / "checkpoints"
-        candidates = [checkpoint_dir / "best_model.pth", checkpoint_dir / "final_model.pth"]
-        checkpoint_path = next((p for p in candidates if p.exists()), None)
-    if not checkpoint_path:
-        raise ValueError("No checkpoint found. Pass one with --resume")
+    checkpoint_path = args.resume or find_checkpoint(config)
     
     predictor = NextPurchasePredictor.from_checkpoint(config, data_module, checkpoint_path, device)
     
