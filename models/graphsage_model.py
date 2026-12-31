@@ -83,7 +83,7 @@ class GraphSAGEModel(BaseModel):
         """Convert adjacency matrices to torch sparse tensors."""
         self.sparse_adj = {}
 
-        combined = self.adj_matrices.get('norm_adj_combined') or self.adj_matrices.get('adj_combined')
+        combined = self.adj_matrices.get('norm_adj_combined')
         if combined is not None:
             self.sparse_adj['norm_adj_combined'] = self._create_sparse_tensor(combined)
             logger.info("GraphSAGE using pretrained norm_adj_combined from data_config")

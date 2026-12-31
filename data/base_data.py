@@ -26,7 +26,9 @@ Data Types and Shapes:
 """
 
 import os
+import re
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
 from abc import ABC, abstractmethod
@@ -272,6 +274,17 @@ class BasketDataset(Dataset):
         except Exception as e:
             logger.warning(f"Failed to load item price mapping: {e}")
     
+    @staticmethod
+    def _is_date(token: str) -> bool:
+        """True for a real calendar date written as YYYYMMDD, from 2000 to 2099."""
+        if not re.fullmatch(r"20\d{6}", token):
+            return False
+        try:
+            datetime.strptime(token, "%Y%m%d")
+            return True
+        except ValueError:
+            return False
+    
     def _check_for_timestamps(self, b2i_file: Path) -> bool:
         """
         Check if the b2i file has timestamp format by examining the last token.
@@ -291,10 +304,7 @@ class BasketDataset(Dataset):
                         parts = line.split()
                         if len(parts) >= 3:  # basket_id + at least 1 item + timestamp
                             last_token = parts[-1]
-                            # Check if last token looks like a timestamp (8 digits starting with 201x or 202x)
-                            if (len(last_token) == 8 and 
-                                last_token.isdigit() and 
-                                last_token.startswith(('2012','2013', '2014', '2015', '2016', '2017', '2018', '2019', '2020', '2021', '2022', '2023', '2024', '2025'))):
+                            if self._is_date(last_token):
                                 logger.info("Detected timestamp format in b2i files")
                                 return True
                         break
@@ -343,16 +353,17 @@ class BasketDataset(Dataset):
     def _prepare_dataset(self) -> None:
         """Prepare the dataset for training/testing."""
         self.samples = []
+        train_basket_user = {b: user for user, baskets in self.train_u2b.items() for b in baskets}
+        test_basket_user = {
+            b: user for user, baskets in self.test_u2b.items()
+            for b in (baskets if isinstance(baskets, list) else [baskets])
+        }
         
         if self.mode == "train":
             # Create positive samples from training data
             for basket_id, item_ids in self.train_b2i.items():
                 # Find corresponding user for this basket
-                user_id = None
-                for uid, bids in self.train_u2b.items():
-                    if basket_id in bids:
-                        user_id = uid
-                        break
+                user_id = train_basket_user.get(basket_id)
                 
                 if user_id is not None:
                     for item_id in item_ids:
@@ -386,27 +397,7 @@ class BasketDataset(Dataset):
             for basket_id, item_ids in self.test_set.items():
                 # Find corresponding user using test user-basket mapping (for next-basket)
                 # or fallback to training mapping (for within-basket)
-                user_id = None
-                
-                if self.test_u2b:
-                    # Next-basket prediction: use test_u2b.txt mapping
-                    for uid, test_baskets in self.test_u2b.items():
-                        if self.multiple_test_baskets:
-                            # TensorFlow mode: test_baskets is a list
-                            if basket_id in test_baskets:
-                                user_id = uid
-                                break
-                        else:
-                            # PyTorch mode: test_baskets is a single basket ID
-                            if test_baskets == basket_id:
-                                user_id = uid
-                                break
-                else:
-                    # Within-basket prediction: search in training mapping
-                    for uid, bids in self.train_u2b.items():
-                        if basket_id in bids:
-                            user_id = uid
-                            break
+                user_id = (test_basket_user or train_basket_user).get(basket_id)
                 
                 if user_id is not None:
                     # Create individual samples for each item (consistent with training)

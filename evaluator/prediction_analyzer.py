@@ -110,15 +110,14 @@ class PredictionAnalyzer:
                 return self.data_module.item_index_mapping
             
             # Try to load from item mapping file
-            data_path = Path(self.config.data.data_path)
-            mapping_file = data_path / self.config.data.datagroup / self.config.data.dataset / "item_index_mapping.txt"
+            mapping_file = self.config.get_data_directory() / "item_index_mapping.txt"
             
             if mapping_file.exists():
                 item_mapping = {}
                 with open(mapping_file, 'r') as f:
                     for line in f:
                         parts = line.strip().split('\t')
-                        if len(parts) >= 2:
+                        if len(parts) >= 2 and parts[0].isdigit():  # Skip the header
                             item_id = int(parts[0])
                             item_name = parts[1]
                             item_mapping[item_id] = item_name
