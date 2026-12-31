@@ -121,16 +121,12 @@ class NextPurchasePredictor:
         """Score every item for known customers. Returns [n_customers, n_items]."""
         # The next basket does not exist yet, so the latest known basket is the context.
         baskets = [self.user_baskets[u][-1] for u in user_ids]
-        devices = [self.device] if self.device.type == "cuda" else []
         chunks = []
         for i in range(0, len(user_ids), batch_size):
-            # GRNN adds random noise when scoring; a fixed seed keeps results repeatable.
-            with torch.random.fork_rng(devices=devices):
-                torch.manual_seed(self.seed)
-                chunks.append(self.model.get_all_item_scores(
-                    torch.tensor(user_ids[i:i + batch_size], dtype=torch.long, device=self.device),
-                    torch.tensor(baskets[i:i + batch_size], dtype=torch.long, device=self.device),
-                ).cpu().numpy())
+            chunks.append(self.model.get_all_item_scores(
+                torch.tensor(user_ids[i:i + batch_size], dtype=torch.long, device=self.device),
+                torch.tensor(baskets[i:i + batch_size], dtype=torch.long, device=self.device),
+            ).cpu().numpy())
         return np.concatenate(chunks)
 
     def scores(self, user_id: Optional[int], method: str = "model") -> np.ndarray:

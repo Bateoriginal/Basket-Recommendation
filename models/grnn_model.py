@@ -57,9 +57,10 @@ class GRNNModel(MITGNNModel):
         # Initialize MITGNN after setting GRNN attributes
         super(GRNNModel, self).__init__(config, data_config)
         
+        # Customer -> basket IDs in time order (training data only)
+        self.user_baskets = data_config.get('user_baskets', {})
+        
         logger.info(f"GRNN initialized with {self.rnn_type} RNN, hidden_dim={self.rnn_hidden_dim}")
-        # Throttle empty-sequence warnings to avoid log spam under sliding windows
-        self._empty_seq_warning_count = 0
     
     def _init_variant_components(self) -> None:
         """Initialize GRNN-specific components."""
@@ -166,7 +167,7 @@ class GRNNModel(MITGNNModel):
         intent_basket_emb = self._compute_intent_basket_representation(basket_emb, user_emb)
         
         # CRITICAL FIX: Extract sequential information and create RNN-processed basket attention
-        sequential_features = self._compute_sequential_features(batch)
+        sequential_features = self._compute_sequential_features(batch, enhanced_embeddings)
         
         if sequential_features is not None:
             # Combine graph and sequential information for basket representation
@@ -217,172 +218,40 @@ class GRNNModel(MITGNNModel):
         
         return output
     
-    def _compute_sequential_features(self, batch: Dict[str, torch.Tensor]) -> Optional[torch.Tensor]:
-        """
-        Compute sequential features from batch data.
-        
-        ENHANCED: Now prioritizes real sequence data from the data pipeline.
-        Falls back to synthetic sequences only when real data is unavailable.
-        
-        Args:
-            batch: Input batch
-            
-        Returns:
-            Sequential features tensor or None if no sequential data
-        """
-        # PRIORITY 1: Check for real sequence data from enhanced data pipeline
-        if 'user_sequence' in batch and 'sequence_length' in batch:
-            logger.debug("Using real sequence data from data pipeline")
-            return self._process_real_sequences(batch)
-        
-        # PRIORITY 2: Check for pre-processed sequences (from data module)
-        if 'sequences' in batch:
-            sequences = batch['sequences']  # [batch_size, max_seq_len]
-            seq_lengths = batch.get('sequence_lengths', torch.full((sequences.size(0),), sequences.size(1)))
-            return self._process_sequences(sequences, seq_lengths)
-        
-        # FALLBACK: Generate synthetic sequence data (current implementation)
-        logger.debug("Falling back to synthetic sequence generation")
-        return self._generate_synthetic_sequences(batch)
+    def _baskets_before(self, user_id: int, basket_id: int) -> List[int]:
+        """The customer's most recent baskets before `basket_id` (all of them if it is a new basket)."""
+        history = self.user_baskets.get(user_id, [])
+        if basket_id in history:
+            history = history[:history.index(basket_id)]
+        return history[-self.sequence_max_length:]
     
-    def _generate_synthetic_sequences(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
+    def _compute_sequential_features(self, batch: Dict[str, torch.Tensor],
+                                     enhanced_embeddings: Dict[str, torch.Tensor]) -> torch.Tensor:
         """
-        Generate meaningful synthetic sequential data for users in the batch.
-        
-        FIXED: Instead of identical timesteps, create varied temporal patterns
-        that provide actual sequential information to the RNN.
+        Run the RNN over each customer's earlier baskets. Used for both training and scoring.
         
         Args:
-            batch: Input batch
+            batch: Batch containing user_id and basket_id
+            enhanced_embeddings: Embeddings from graph convolution
             
         Returns:
-            Sequential features tensor
+            Sequential features [batch_size, embed_size]
         """
-        user_ids = batch['user_id']
-        basket_ids = batch['basket_id']
-        batch_size = user_ids.size(0)
-        
-        # Get enhanced embeddings from graph convolution
-        enhanced_embeddings = self._apply_graph_convolution()
-        
-        # Create meaningful synthetic sequences
-        user_embeddings = enhanced_embeddings['user'][user_ids]  # [batch_size, embed_size]
-        basket_embeddings = enhanced_embeddings['basket'][basket_ids]  # [batch_size, embed_size]
-        
-        # Create temporal variations instead of identical sequences
+        user_embeddings = enhanced_embeddings['user'][batch['user_id']]
         sequences = []
-        seq_length = 3
-        
-        for i in range(batch_size):
-            user_emb = user_embeddings[i]  # [embed_size]
-            basket_emb = basket_embeddings[i]  # [embed_size]
-            
-            # Create a sequence with temporal progression
-            # t=0: Pure user preference (distant past)
-            # t=1: Mix of user and basket (recent past) 
-            # t=2: Current basket-user interaction (present)
-            timestep_0 = user_emb  # Historical user preference
-            timestep_1 = 0.7 * user_emb + 0.3 * basket_emb  # Recent transition
-            timestep_2 = 0.4 * user_emb + 0.6 * basket_emb  # Current context
-            
-            # Add small random variations to break symmetry
-            noise_scale = 0.1
-            device = user_emb.device
-            timestep_0 = timestep_0 + noise_scale * torch.randn_like(timestep_0)
-            timestep_1 = timestep_1 + noise_scale * torch.randn_like(timestep_1)  
-            timestep_2 = timestep_2 + noise_scale * torch.randn_like(timestep_2)
-            
-            sequence = torch.stack([timestep_0, timestep_1, timestep_2], dim=0)  # [3, embed_size]
-            sequences.append(sequence)
-        
-        synthetic_sequences = torch.stack(sequences, dim=0)  # [batch_size, 3, embed_size]
-        seq_lengths = torch.full((batch_size,), seq_length, device=user_embeddings.device)
-        
-        return self._process_sequences(synthetic_sequences, seq_lengths)
-    
-    def _process_real_sequences(self, batch: Dict[str, torch.Tensor]) -> torch.Tensor:
-        """
-        Process real sequence data from the data pipeline.
-        
-        This method handles real chronological basket sequences from the data files,
-        creating meaningful temporal embeddings for RNN processing.
-        
-        Args:
-            batch: Batch containing user_sequence and sequence_length data
-            
-        Returns:
-            Sequential features tensor [batch_size, hidden_dim]
-        """
-        batch_size = batch['user_id'].size(0)
-        device = batch['user_id'].device
-        
-        # Get enhanced embeddings for conversion
-        enhanced_embeddings = self._apply_graph_convolution()
-        
-        # Process each user's sequence
-        sequences = []
-        seq_lengths = []
-        
-        for i in range(batch_size):
-            user_id = batch['user_id'][i].item()
-            user_sequence = batch['user_sequence'][i]  # This should be a list/tensor of basket IDs
-            seq_length = batch['sequence_length'][i].item()
-            
-            # Create embeddings for each basket in the user's chronological sequence
-            if isinstance(user_sequence, list):
-                # Convert list to tensor if needed
-                basket_sequence = torch.tensor(user_sequence[:seq_length], device=device)
-            else:
-                # Already a tensor, slice to actual length  
-                basket_sequence = user_sequence[:seq_length]
-            
-            # Filter out padding values (-1) and ensure valid basket IDs
-            valid_mask = (basket_sequence >= 0) & (basket_sequence < enhanced_embeddings['basket'].size(0))
-            valid_baskets = basket_sequence[valid_mask]
-            
-            if len(valid_baskets) == 0:
-                # Fallback to user embedding if no valid baskets (expected for first-basket windows)
-                if self._empty_seq_warning_count < 10:
-                    logger.warning(f"No valid baskets for user {user_id}, using user embedding")
-                elif self._empty_seq_warning_count == 10:
-                    logger.warning("Many users have no prior baskets in window; suppressing further warnings.")
-                self._empty_seq_warning_count += 1
-                user_emb = enhanced_embeddings['user'][user_id]
-                temporal_sequence = user_emb.unsqueeze(0)  # [1, embed_size]
-                actual_length = 1
-            else:
-                # Get basket embeddings for this user's historical sequence
-                basket_embeddings = enhanced_embeddings['basket'][valid_baskets]  # [valid_len, embed_size]
-                
-                # Create temporal progression similar to TensorFlow approach
-                user_emb = enhanced_embeddings['user'][user_id]  # [embed_size]
-                user_emb_expanded = user_emb.unsqueeze(0).expand(basket_embeddings.size(0), -1)  # [valid_len, embed_size]
-                
+        for user_emb, user_id, basket_id in zip(
+            user_embeddings, batch['user_id'].tolist(), batch['basket_id'].tolist()
+        ):
+            baskets = self._baskets_before(user_id, basket_id)
+            if baskets:
                 # Combine user and basket embeddings to represent user state at each timestep
-                temporal_sequence = 0.6 * user_emb_expanded + 0.4 * basket_embeddings  # [valid_len, embed_size]
-                actual_length = len(valid_baskets)
-            
-            sequences.append(temporal_sequence)
-            seq_lengths.append(actual_length)
-        
-        # Pad sequences to same length for batch processing
-        max_seq_len = max(seq_lengths)
-        padded_sequences = []
-        
-        for seq in sequences:
-            if seq.size(0) < max_seq_len:
-                # Pad with zeros
-                padding = torch.zeros(max_seq_len - seq.size(0), seq.size(1), device=device)
-                padded_seq = torch.cat([seq, padding], dim=0)
+                sequences.append(0.6 * user_emb + 0.4 * enhanced_embeddings['basket'][baskets])
             else:
-                padded_seq = seq
-            padded_sequences.append(padded_seq)
+                # First basket: there is no history, so use the customer alone
+                sequences.append(user_emb.unsqueeze(0))
         
-        # Stack into batch tensor
-        sequence_tensor = torch.stack(padded_sequences, dim=0)  # [batch_size, max_seq_len, embed_size]
-        seq_lengths_tensor = torch.tensor(seq_lengths, device=device)
-        
-        return self._process_sequences(sequence_tensor, seq_lengths_tensor)
+        lengths = torch.tensor([len(sequence) for sequence in sequences])
+        return self._process_sequences(nn.utils.rnn.pad_sequence(sequences, batch_first=True), lengths)
     
     def _process_sequences(self, sequences: torch.Tensor, seq_lengths: torch.Tensor) -> torch.Tensor:
         """
@@ -432,7 +301,7 @@ class GRNNModel(MITGNNModel):
         intent_basket_emb = self._compute_intent_basket_representation(basket_emb, user_emb)
         
         # Compute sequential features (same as forward pass)
-        sequential_features = self._compute_sequential_features(batch)
+        sequential_features = self._compute_sequential_features(batch, enhanced_embeddings)
         
         if sequential_features is not None:
             # Enhance basket representation with sequential information
@@ -463,19 +332,6 @@ class GRNNModel(MITGNNModel):
         
         return scores
     
-    def get_sequence_representation(self, user_ids: torch.Tensor) -> Optional[torch.Tensor]:
-        """
-        Get sequential representation for users.
-        
-        Args:
-            user_ids: User IDs [batch_size]
-            
-        Returns:
-            Sequential representations [batch_size, hidden_dim] or None
-        """
-        batch = {'user_id': user_ids}
-        return self._compute_sequential_features(batch)
-
 
 if __name__ == "__main__":
     # Minimal sanity check
@@ -529,11 +385,6 @@ if __name__ == "__main__":
         print("✓ GRNNModel created and tested successfully")
         print(f"  Output keys: {list(output.keys())}")
         print(f"  Predictions shape: {output['predictions'].shape}")
-        
-        # Test sequence representation
-        seq_repr = model.get_sequence_representation(batch['user_id'])
-        if seq_repr is not None:
-            print(f"  Sequential features shape: {seq_repr.shape}")
         
     except Exception as e:
         print(f"✗ GRNNModel test failed: {e}")
