@@ -139,7 +139,7 @@ class BasketDataset(Dataset):
                         # For TGN format: basket_id item1 item2 ... timestamp
                         # Last part is timestamp, everything else are items
                         item_ids = [int(iid) for iid in parts[1:-1]]  # Exclude last part (timestamp)
-                        # Capture timestamps for TGN (will be exported to basket_timestamps.txt)
+                        # Capture timestamps for TGN
                         try:
                             timestamp_token = parts[-1]
                             if not hasattr(self, '_basket_timestamps'):
@@ -214,18 +214,6 @@ class BasketDataset(Dataset):
         else:
             logger.warning("test_u2b.txt not found - assuming within-basket prediction task")
         
-        # If inline timestamps were detected, export to a canonical file for TGN
-        try:
-            if has_timestamps and hasattr(self, '_basket_timestamps'):
-                ts_path = self.data_path / "basket_timestamps.txt"
-                if not ts_path.exists():
-                    with open(ts_path, 'w') as f:
-                        for bid, ts in sorted(self._basket_timestamps.items()):
-                            f.write(f"{bid} {ts}\n")
-                    logger.info(f"Wrote basket timestamps to {ts_path}")
-        except Exception as e:
-            logger.warning(f"Could not write basket_timestamps.txt: {e}")
-
         # Attempt to load optional price vector for multimodal datasets
         self._load_price_vector_if_exists()
 

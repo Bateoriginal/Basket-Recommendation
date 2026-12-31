@@ -150,8 +150,8 @@ model:
   
   # TGN-specific  
   tgn:
-    temporal_dim: 2
-    time_encoding: "cosine"
+    temporal_periods: [7, 30, 365, 3650]  # Cycles in the time embedding, in days
+    temporal_weight: 1.0
 ```
 
 ### Data Configuration
@@ -189,7 +189,7 @@ training:
 
 ### TGN (Temporal Graph Network)
 - **Focus**: Time-aware graph neural networks
-- **Key Features**: Temporal embeddings, time encoding
+- **Key Features**: A time embedding, built from purchase dates, added to each basket before graph convolution
 - **Use Case**: Time-sensitive recommendations with temporal patterns
 
 ## 📈 Evaluation Metrics
@@ -221,14 +221,14 @@ data_directory/
 ├── train_u2b.txt     # User-to-basket mappings
 ├── train_b2i.txt     # Basket-to-item mappings  
 ├── test_b2i.txt      # Test basket-to-item mappings
-└── basket_timestamps.txt  # Optional: timestamps for TGN
+└── basket_timestamps.txt  # Optional: dates for TGN, if train_b2i.txt has none
 ```
 
 ### File Formats
 - **train_u2b.txt**: `user_id basket_id1 basket_id2 ...`
 - **train_b2i.txt**: `basket_id item_id1 item_id2 ...`
 - **test_b2i.txt**: `basket_id item_id1 item_id2 ...`
-- **basket_timestamps.txt**: `basket_id timestamp` (TGN only)
+- **basket_timestamps.txt**: `basket_id YYYYMMDD` (TGN only). Dates can instead be the last value on each line of `train_b2i.txt` and `test_b2i.txt`
 
 ### Data Types
 - User IDs: `int32`, range [0, n_users)

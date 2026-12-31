@@ -267,6 +267,10 @@ class MITGNNModel(BaseModel):
         
         return output
     
+    def _basket_inputs(self) -> torch.Tensor:
+        """Basket embeddings that go into graph convolution."""
+        return self.basket_embedding.weight
+    
     def _apply_graph_convolution(self) -> Dict[str, torch.Tensor]:
         """
         Apply graph convolution to all embeddings.
@@ -276,7 +280,7 @@ class MITGNNModel(BaseModel):
         """
         # Get all embeddings
         all_user_emb = self.user_embedding.weight  # [n_users, embed_size]
-        all_basket_emb = self.basket_embedding.weight  # [n_baskets, embed_size]
+        all_basket_emb = self._basket_inputs()  # [n_baskets, embed_size]
         all_item_emb = self.item_embedding.weight  # [n_items, embed_size]
         
         if self.alg_type == "intent_conv":

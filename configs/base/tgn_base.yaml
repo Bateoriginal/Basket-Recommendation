@@ -9,9 +9,7 @@ model:
   
   # TGN-specific defaults
   tgn:
-    temporal_dim: 2
-    temporal_encoding: "cosine"
-    temporal_normalization: "raw"
+    temporal_periods: [7, 30, 365, 3650]  # Weekly, monthly, yearly and long-term cycles, in days
     temporal_weight: 1.0
 
 # Data Configuration (TGN paths)

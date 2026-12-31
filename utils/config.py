@@ -30,15 +30,13 @@ class GRNNConfig(BaseModel):
 
 class TGNConfig(BaseModel):
     """TGN-specific configuration."""
-    temporal_dim: int = Field(2, description="Temporal embedding dimension")
-    temporal_encoding: str = Field("cosine", description="Temporal encoding method")
-    temporal_normalization: str = Field("raw", description="Temporal normalization type")
-    temporal_weight: float = Field(1.0, description="Weight for temporal features")
+    temporal_periods: List[float] = Field([7, 30, 365, 3650], description="Cycles in the time embedding, in days")
+    temporal_weight: float = Field(1.0, description="Weight of the time embedding")
     
-    @validator('temporal_encoding')
-    def validate_temporal_encoding(cls, v):
-        if v not in ['cosine', 'sinusoidal', 'learned']:
-            raise ValueError(f"temporal_encoding must be one of: cosine, sinusoidal, learned")
+    @validator('temporal_periods')
+    def validate_temporal_periods(cls, v):
+        if not v or min(v) <= 0:
+            raise ValueError("temporal_periods must list at least one positive number of days")
         return v
 
 
