@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 import numpy as np
 import torch
 
+from data.base_data import is_validation_user
 from utils.config import Config
 
 
@@ -196,7 +197,8 @@ class NextPurchasePredictor:
 
     def evaluate(self, ks: Sequence[int] = (10, 20), max_users: Optional[int] = None) -> Dict[str, Any]:
         """
-        Compare all methods on held-out baskets, counting repeat purchases as correct.
+        Compare all methods on the test customers' held-out baskets, counting repeat
+        purchases as correct. Validation customers are left out: they picked the model.
 
         Metrics are averaged over customers. `model_vs_baselines` holds the model's recall
         minus each baseline's, with a 95% bootstrap interval. If that interval includes 0,
@@ -207,7 +209,7 @@ class NextPurchasePredictor:
         for user, baskets in self.test_baskets.items():
             baskets = baskets if isinstance(baskets, list) else [baskets]
             items = {i for b in baskets for i in self.test_items.get(b, [])}
-            if items and user in self.user_baskets:
+            if items and user in self.user_baskets and not is_validation_user(user):
                 truth[user] = items
         users = sorted(truth)
         if max_users and len(users) > max_users:

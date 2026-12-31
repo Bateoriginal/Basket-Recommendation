@@ -47,3 +47,14 @@ def test_perfect_model_scores_full_recall(tmp_path, filter_items):
     metrics = trainer.evaluate("test")
     assert metrics["recall@10"] == pytest.approx(1.0)
     assert metrics["precision@10"] == pytest.approx(0.1 if filter_items else 0.2)
+
+
+@pytest.mark.parametrize("variant", ["mitgnn", "grnn", "tgn"])
+def test_validation_and_test_customers_do_not_overlap(tmp_path, variant):
+    data_module = make_trainer(tmp_path, variant).data_module
+    val, test = (
+        {int(u) for batch in loader for u in batch["user_id"]}
+        for loader in (data_module.val_loader, data_module.test_loader)
+    )
+    assert not val & test
+    assert val | test == set(range(N_USERS))

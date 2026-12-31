@@ -347,7 +347,7 @@ class GRNNDataModule(MITGNNDataModule):
             collate_fn=grnn_collate_fn  # Use GRNN-specific collate function
         )
     
-    def _create_test_loader(self):
+    def _create_test_loader(self, dataset):
         """Create test data loader with GRNN-specific collate function."""
         from torch.utils.data import DataLoader
         from utils.reproducibility import set_random_seed
@@ -356,7 +356,7 @@ class GRNNDataModule(MITGNNDataModule):
         set_random_seed(self.config.system.seed)
         
         return DataLoader(
-            self.test_dataset,
+            dataset,
             batch_size=self.config.evaluation.test_batch_size,
             shuffle=False,
             num_workers=self.config.data.num_workers,

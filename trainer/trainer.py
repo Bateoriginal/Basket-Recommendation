@@ -512,8 +512,8 @@ class UnifiedTrainer:
         """
         self.model.eval()
         
-        # Use test loader for evaluation
-        data_loader = self.data_module.test_loader
+        # Validation customers pick the best model, so test customers stay unseen
+        data_loader = self.data_module.val_loader if mode == "val" else self.data_module.test_loader
         
         with TimedLogger(logger, f"Evaluation ({mode})"):
             with torch.no_grad():

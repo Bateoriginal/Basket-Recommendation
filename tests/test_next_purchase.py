@@ -91,7 +91,7 @@ def test_baselines_and_evaluation(tmp_path):
     assert predictor.recommend(3, k=1, method="popular")[0]["item_id"] == 15
 
     result = predictor.evaluate(ks=(1, N_ITEMS))
-    assert result["n_customers"] == N_USERS
+    assert result["n_customers"] == N_USERS // 2  # the other half are validation customers
     # History finds the repeat purchase but not item 19: 1 of 2 items.
     assert result["metrics"]["history"][1] == {"recall": 0.5, "precision": 1.0, "hit_rate": 1.0}
     assert all(result["metrics"][m][N_ITEMS]["recall"] == 1.0 for m in METHODS)

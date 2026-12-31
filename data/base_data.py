@@ -34,7 +34,7 @@ from abc import ABC, abstractmethod
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, Subset
 import scipy.sparse as sp
 
 from utils.config import Config
@@ -570,6 +570,11 @@ class BasketDataset(Dataset):
         return stats
 
 
+def is_validation_user(user_id: int) -> bool:
+    """Half the customers' held-out baskets pick the best model; the other half test it."""
+    return user_id % 2 == 0
+
+
 class BaseDataModule(ABC):
     """
     Abstract base class for data modules.
@@ -599,6 +604,7 @@ class BaseDataModule(ABC):
         
         # Data loaders
         self.train_loader = None
+        self.val_loader = None
         self.test_loader = None
         
         # Dataset statistics
@@ -622,7 +628,8 @@ class BaseDataModule(ABC):
         
         # Create data loaders
         self.train_loader = self._create_train_loader()
-        self.test_loader = self._create_test_loader()
+        self.val_loader = self._create_test_loader(self._held_out_samples(validation=True))
+        self.test_loader = self._create_test_loader(self._held_out_samples(validation=False))
         
         # Variant-specific setup
         self._setup_variant_specific()
@@ -664,10 +671,17 @@ class BaseDataModule(ABC):
             drop_last=True
         )
     
-    def _create_test_loader(self) -> DataLoader:
-        """Create test data loader."""
+    def _held_out_samples(self, validation: bool) -> Subset:
+        """Held-out samples for either the validation customers or the test customers."""
+        samples = self.test_dataset.samples
+        return Subset(self.test_dataset, [
+            i for i, sample in enumerate(samples) if is_validation_user(sample['user_id']) == validation
+        ])
+    
+    def _create_test_loader(self, dataset: Dataset) -> DataLoader:
+        """Create data loader for held-out samples."""
         return create_reproducible_dataloader(
-            self.test_dataset,
+            dataset,
             batch_size=self.config.evaluation.test_batch_size,
             shuffle=False,
             num_workers=self.config.data.num_workers,
