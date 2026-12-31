@@ -814,7 +814,8 @@ class UnifiedTrainer:
             is_best = True
         
         if is_best:
-            self.best_metric = current_metric
+            # Plain float: torch.load rejects NumPy scalars by default since PyTorch 2.6
+            self.best_metric = float(current_metric)
             self.best_epoch = epoch
             self.early_stopping_counter = 0
             

@@ -101,6 +101,34 @@ python3 run.py --config configs/experiment.yaml --verbose
 python3 run.py --config configs/experiment.yaml --dry-run
 ```
 
+### Next-Purchase Inference
+Needs a next-basket config (`within_basket: false`), the data files the model was trained on, and a
+checkpoint. Without `--resume`, it uses `best_model.pth` or `final_model.pth` from the output directory.
+
+```bash
+# Top 10 items for customer 42
+python3 run.py --config configs/mitgnn_next.yaml --mode inference --resume path/to/best_model.pth --user-id 42
+
+# New customer (no --user-id): uses the average of existing customers
+python3 run.py --config configs/mitgnn_next.yaml --mode inference --resume path/to/best_model.pth
+
+# Is the model better than "what they usually buy" and "what everyone buys"?
+python3 run.py --config configs/mitgnn_next.yaml --mode inference --resume path/to/best_model.pth --compare-baselines
+```
+
+Other options: `--top-k`, `--cart`, `--new-items-only`, `--method model|history|popular`, `--max-users`.
+Items in `--cart` are left out of the results but do not change the ranking of other items.
+
+From a notebook, once `data_module.setup()` has run:
+```python
+from inference import NextPurchasePredictor
+predictor = NextPurchasePredictor.from_checkpoint(config, data_module, "path/to/best_model.pth")
+predictor.recommend(user_id=42, k=10)
+```
+
+`--compare-baselines` counts repeat purchases as correct. The metrics logged during training leave out
+items the customer already bought, so the two sets of numbers are not comparable.
+
 ## ⚙️ Configuration
 
 The entire pipeline is controlled through a single YAML file. Key sections:
