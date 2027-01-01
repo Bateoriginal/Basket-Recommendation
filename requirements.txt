@@ -1,5 +1,5 @@
 # PyTorch and Core Deep Learning
-torch>
+torch
 torchvision
 
 # Scientific Computing

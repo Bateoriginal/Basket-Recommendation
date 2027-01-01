@@ -101,6 +101,56 @@ python3 run.py --config configs/experiment.yaml --verbose
 python3 run.py --config configs/experiment.yaml --dry-run
 ```
 
+### Next-Purchase Inference
+Needs a next-basket config (`within_basket: false`), the data files the model was trained on, and a
+checkpoint. Without `--resume`, it uses `best_model.pth` or `final_model.pth` from the output directory.
+
+```bash
+# Top 10 items for customer 42
+python3 run.py --config configs/mitgnn_next.yaml --mode inference --resume path/to/best_model.pth --user-id 42
+
+# New customer (no --user-id): uses the average of existing customers
+python3 run.py --config configs/mitgnn_next.yaml --mode inference --resume path/to/best_model.pth
+
+# Is the model better than "what they usually buy" and "what everyone buys"?
+python3 run.py --config configs/mitgnn_next.yaml --mode inference --resume path/to/best_model.pth --compare-baselines
+```
+
+Other options: `--top-k`, `--cart`, `--new-items-only`, `--method model|history|popular`, `--max-users`.
+Items in `--cart` are left out of the results but do not change the ranking of other items.
+
+From a notebook, once `data_module.setup()` has run:
+```python
+from inference import NextPurchasePredictor
+predictor = NextPurchasePredictor.from_checkpoint(config, data_module, "path/to/best_model.pth")
+predictor.recommend(user_id=42, k=10)
+```
+
+`--compare-baselines` always counts repeat purchases as correct. Training metrics do so only when
+`evaluation.filter_training_items` is `false`, as in the `*_next.yaml` configs. When it is `true`, items
+the customer already bought are left out of both the ranking and the expected answers.
+
+### Running on Databricks
+
+`databricks.yml` defines a serverless job that trains TGN and compares it with the baselines
+(`databricks_job.py`, using `configs/databricks/tgn_next_databricks.yaml`). It needs the
+[Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install) and a signed-in profile.
+
+```bash
+# Once: create the volume and upload the data
+databricks volumes create workspace default basket MANAGED
+databricks fs cp -r <data>/tgn/grocery/groceries_data_v0/next_basket \
+  dbfs:/Volumes/workspace/default/basket/data/tgn/grocery/groceries_data_v0/next_basket
+
+# Each run: upload the code, then run the job
+databricks bundle deploy
+databricks bundle run tgn_next
+```
+
+Results are printed in the run's output. Checkpoints and logs are copied to
+`/Volumes/workspace/default/basket/runs/`. To use another catalog, schema or profile, change the
+paths in those three files.
+
 ## ⚙️ Configuration
 
 The entire pipeline is controlled through a single YAML file. Key sections:
@@ -121,8 +171,8 @@ model:
   
   # TGN-specific  
   tgn:
-    temporal_dim: 2
-    time_encoding: "cosine"
+    temporal_periods: [7, 30, 365, 3650]  # Cycles in the time embedding, in days
+    temporal_weight: 1.0
 ```
 
 ### Data Configuration
@@ -160,7 +210,7 @@ training:
 
 ### TGN (Temporal Graph Network)
 - **Focus**: Time-aware graph neural networks
-- **Key Features**: Temporal embeddings, time encoding
+- **Key Features**: A time embedding, built from purchase dates, added to each basket before graph convolution
 - **Use Case**: Time-sensitive recommendations with temporal patterns
 
 ## 📈 Evaluation Metrics
@@ -192,14 +242,14 @@ data_directory/
 ├── train_u2b.txt     # User-to-basket mappings
 ├── train_b2i.txt     # Basket-to-item mappings  
 ├── test_b2i.txt      # Test basket-to-item mappings
-└── basket_timestamps.txt  # Optional: timestamps for TGN
+└── basket_timestamps.txt  # Optional: dates for TGN, if train_b2i.txt has none
 ```
 
 ### File Formats
 - **train_u2b.txt**: `user_id basket_id1 basket_id2 ...`
 - **train_b2i.txt**: `basket_id item_id1 item_id2 ...`
 - **test_b2i.txt**: `basket_id item_id1 item_id2 ...`
-- **basket_timestamps.txt**: `basket_id timestamp` (TGN only)
+- **basket_timestamps.txt**: `basket_id YYYYMMDD` (TGN only). Dates can instead be the last value on each line of `train_b2i.txt` and `test_b2i.txt`
 
 ### Data Types
 - User IDs: `int32`, range [0, n_users)

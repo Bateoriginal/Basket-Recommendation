@@ -14,9 +14,6 @@ model:
   prediction_method: "dot_product"
   tgn:
     temporal_weight: 0.5  # Lower temporal weight for within-basket
-    temporal_normalization: "minmax" # raw, minmax, zscore, raw in tf
-    temporal_encoding: "cosine"
-    temporal_dim: 2
   embed_size: 128
   layer_sizes: [128, 128, 128]
   adj_type: "norm"

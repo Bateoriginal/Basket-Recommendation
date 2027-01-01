@@ -5,4 +5,7 @@ base_config: "base/tgn_base.yaml"
 data:
   within_basket: false  # Next-basket prediction
 
+evaluation:
+  filter_training_items: false  # Repeat purchases count as correct
+
 # All TGN settings inherited from base/tgn_base.yaml

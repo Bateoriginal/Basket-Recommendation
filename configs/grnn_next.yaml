@@ -5,6 +5,9 @@ base_config: "base/grnn_base.yaml"
 data:
   within_basket: false  # Next-basket prediction
 
+evaluation:
+  filter_training_items: false  # Repeat purchases count as correct
+
 # All other settings inherited from:
 # - base/common.yaml (via grnn_base.yaml)
 # - base/mitgnn_base.yaml (via grnn_base.yaml)  

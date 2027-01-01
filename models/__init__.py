@@ -10,7 +10,6 @@ from .graphsage_model import GraphSAGEModel
 from .components import (
     GraphConvolution,
     IntentConvolution,
-    TemporalEncoder,
     SequentialEncoder,
     AttentionLayer
 )
@@ -23,7 +22,6 @@ __all__ = [
     "GraphSAGEModel",
     "GraphConvolution",
     "IntentConvolution",
-    "TemporalEncoder",
     "SequentialEncoder",
     "AttentionLayer"
 ] 

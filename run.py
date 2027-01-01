@@ -8,7 +8,7 @@ across all model variants (MITGNN, GRNN, TGN) using YAML configuration.
 Usage:
     python3 run.py --config configs/experiment.yaml
     python3 run.py --config configs/experiment.yaml --mode test
-    python3 run.py --config configs/experiment.yaml --mode inference
+    python3 run.py --config configs/experiment.yaml --mode inference --user-id 42
 """
 
 import argparse
@@ -31,6 +31,7 @@ from utils import (
 from data import MITGNNDataModule, GRNNDataModule, TGNDataModule
 from trainer import UnifiedTrainer
 from evaluator import UnifiedEvaluator
+from inference import METHODS, NextPurchasePredictor
 
 
 logger = get_logger(__name__)
@@ -95,6 +96,22 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true", 
         help="Perform a dry run without actual training"
     )
+    
+    # Options for --mode inference
+    parser.add_argument("--user-id", type=int, default=None,
+                        help="Inference: customer index; leave out for a new customer")
+    parser.add_argument("--top-k", type=int, default=10,
+                        help="Inference: number of items to recommend")
+    parser.add_argument("--cart", type=int, nargs="*", default=[],
+                        help="Inference: item IDs already in the cart, left out of the results")
+    parser.add_argument("--new-items-only", action="store_true",
+                        help="Inference: leave out items the customer bought before")
+    parser.add_argument("--method", choices=METHODS, default="model",
+                        help="Inference: how to rank items")
+    parser.add_argument("--compare-baselines", action="store_true",
+                        help="Inference: compare the model with simple baselines on held-out baskets")
+    parser.add_argument("--max-users", type=int, default=None,
+                        help="Inference: customers to sample for --compare-baselines (default: all)")
     
     return parser.parse_args()
 
@@ -208,6 +225,16 @@ def run_training(config, data_module, trainer, evaluator, device, args):
     logger.info("Training completed successfully")
 
 
+def find_checkpoint(config) -> Path:
+    """Return the best checkpoint in the output directory, or the final one if there is no best."""
+    checkpoint_dir = Path(config.get_output_directory()) / "checkpoints"
+    for name in ("best_model.pth", "final_model.pth"):
+        if (checkpoint_dir / name).exists():
+            logger.info(f"Using checkpoint: {checkpoint_dir / name}")
+            return checkpoint_dir / name
+    raise ValueError(f"No checkpoint found in {checkpoint_dir}. Pass one with --resume")
+
+
 def run_testing(config, data_module, trainer, evaluator, device, args):
     """
     Run testing pipeline.
@@ -229,19 +256,7 @@ def run_testing(config, data_module, trainer, evaluator, device, args):
         return
     
     # Load model checkpoint
-    checkpoint_path = args.resume
-    if not checkpoint_path:
-        # Look for latest checkpoint in output directory
-        output_dir = Path(config.get_output_directory())
-        checkpoint_dir = output_dir / "checkpoints"
-        if checkpoint_dir.exists():
-            checkpoints = list(checkpoint_dir.glob("*.pth"))
-            if checkpoints:
-                checkpoint_path = max(checkpoints, key=lambda x: x.stat().st_mtime)
-                logger.info(f"Using latest checkpoint: {checkpoint_path}")
-    
-    if not checkpoint_path:
-        raise ValueError("No checkpoint specified and no checkpoints found")
+    checkpoint_path = args.resume or find_checkpoint(config)
     
     # Set up trainer and load model
     trainer.setup(data_module, evaluator)
@@ -279,13 +294,32 @@ def run_inference(config, data_module, trainer, evaluator, device, args):
     logger.info("STARTING INFERENCE PIPELINE")
     logger.info("=" * 50)
     
-    # FUTURE_IMPROVEMENT: Implement inference pipeline for production use
-    logger.warning("Inference mode not yet implemented")
-    logger.info("This would include:")
-    logger.info("- Loading trained model")
-    logger.info("- Processing new user-basket data")
-    logger.info("- Generating recommendations")
-    logger.info("- Saving results")
+    checkpoint_path = args.resume or find_checkpoint(config)
+    
+    predictor = NextPurchasePredictor.from_checkpoint(config, data_module, checkpoint_path, device)
+    
+    if args.compare_baselines:
+        result = predictor.evaluate(max_users=args.max_users)
+        print(f"\nHeld-out next baskets, {result['n_customers']:,} customers (repeat purchases count)")
+        print(f"{'method':<10}{'K':>4}{'recall':>10}{'precision':>11}{'hit rate':>10}")
+        for method, by_k in result["metrics"].items():
+            for k, m in by_k.items():
+                print(f"{method:<10}{k:>4}{m['recall']:>10.4f}{m['precision']:>11.4f}{m['hit_rate']:>10.4f}")
+        print("\nModel recall minus baseline recall (95% interval)")
+        for baseline, by_k in result["model_vs_baselines"].items():
+            for k, d in by_k.items():
+                verdict = "better" if d["ci_low"] > 0 else "worse" if d["ci_high"] < 0 else "no clear difference"
+                print(f"vs {baseline:<8} @{k:<3} {d['recall_diff']:+.4f} "
+                      f"[{d['ci_low']:+.4f}, {d['ci_high']:+.4f}]  {verdict}")
+        return
+    
+    if args.user_id is not None and args.user_id not in predictor.user_baskets:
+        logger.warning(f"Customer {args.user_id} is not in the training data; treating as a new customer")
+    label = "new customer" if args.user_id is None else f"customer {args.user_id}"
+    print(f"\nTop {args.top_k} next-purchase items for {label} ({args.method})")
+    for r in predictor.recommend(args.user_id, args.top_k, args.cart, not args.new_items_only, args.method):
+        seen = f"bought {r['times_bought']}x" if r["times_bought"] else "new"
+        print(f"{r['rank']:>3}. {r['item_name']} (id {r['item_id']}, {seen})")
 
 
 def main():

@@ -26,7 +26,9 @@ Data Types and Shapes:
 """
 
 import os
+import re
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
 from abc import ABC, abstractmethod
@@ -34,7 +36,7 @@ from abc import ABC, abstractmethod
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, Subset
 import scipy.sparse as sp
 
 from utils.config import Config
@@ -58,10 +60,7 @@ class BasketDataset(Dataset):
                  negative_sampling: bool = True,
                  filter_training_items: bool = True,
                  multiple_test_baskets: bool = True,
-                 aggregation_method: str = "user_level",
-                 variant: str = "mitgnn",
-                 sliding_window_config: Optional[Dict[str, Any]] = None,
-                 within_basket_task: bool = True):
+                 aggregation_method: str = "user_level"):
         """
         Initialize basket dataset.
         
@@ -72,7 +71,6 @@ class BasketDataset(Dataset):
             filter_training_items: Whether to exclude training items from test evaluation
             multiple_test_baskets: Whether to support multiple test baskets per user  
             aggregation_method: How to aggregate evaluation ("user_level" or "user_basket_level")
-            variant: Model variant ("mitgnn", "grnn", "tgn") - affects sequence data inclusion
         """
         self.data_path = Path(data_path)
         self.mode = mode
@@ -80,9 +78,6 @@ class BasketDataset(Dataset):
         self.filter_training_items = filter_training_items
         self.multiple_test_baskets = multiple_test_baskets
         self.aggregation_method = aggregation_method
-        self.variant = variant.lower()
-        self.sliding_window_config = sliding_window_config or {}
-        self.within_basket_task = within_basket_task
         
         # Data containers
         self.n_users = 0
@@ -92,12 +87,6 @@ class BasketDataset(Dataset):
         self.train_b2i = {}  # basket -> list of item IDs
         self.test_set = {}   # basket -> list of item IDs
         self.test_u2b = {}   # user -> test basket ID (for next-basket prediction)
-        
-        # Sequence data for GRNN (only used when variant == "grnn")
-        self.user_sequences = {}     # user -> chronological basket sequence
-        self.user_seq_lengths = {}   # user -> actual sequence length
-        # Optional sliding window sequences: (user_id, basket_id) -> window list of basket IDs
-        self.window_sequences = {}
         
         # Interaction matrices
         self.R_u2b = None  # User-basket interaction matrix
@@ -150,7 +139,7 @@ class BasketDataset(Dataset):
                         # For TGN format: basket_id item1 item2 ... timestamp
                         # Last part is timestamp, everything else are items
                         item_ids = [int(iid) for iid in parts[1:-1]]  # Exclude last part (timestamp)
-                        # Capture timestamps for TGN (will be exported to basket_timestamps.txt)
+                        # Capture timestamps for TGN
                         try:
                             timestamp_token = parts[-1]
                             if not hasattr(self, '_basket_timestamps'):
@@ -225,18 +214,6 @@ class BasketDataset(Dataset):
         else:
             logger.warning("test_u2b.txt not found - assuming within-basket prediction task")
         
-        # If inline timestamps were detected, export to a canonical file for TGN
-        try:
-            if has_timestamps and hasattr(self, '_basket_timestamps'):
-                ts_path = self.data_path / "basket_timestamps.txt"
-                if not ts_path.exists():
-                    with open(ts_path, 'w') as f:
-                        for bid, ts in sorted(self._basket_timestamps.items()):
-                            f.write(f"{bid} {ts}\n")
-                    logger.info(f"Wrote basket timestamps to {ts_path}")
-        except Exception as e:
-            logger.warning(f"Could not write basket_timestamps.txt: {e}")
-
         # Attempt to load optional price vector for multimodal datasets
         self._load_price_vector_if_exists()
 
@@ -285,6 +262,17 @@ class BasketDataset(Dataset):
         except Exception as e:
             logger.warning(f"Failed to load item price mapping: {e}")
     
+    @staticmethod
+    def _is_date(token: str) -> bool:
+        """True for a real calendar date written as YYYYMMDD, from 2000 to 2099."""
+        if not re.fullmatch(r"20\d{6}", token):
+            return False
+        try:
+            datetime.strptime(token, "%Y%m%d")
+            return True
+        except ValueError:
+            return False
+    
     def _check_for_timestamps(self, b2i_file: Path) -> bool:
         """
         Check if the b2i file has timestamp format by examining the last token.
@@ -304,10 +292,7 @@ class BasketDataset(Dataset):
                         parts = line.split()
                         if len(parts) >= 3:  # basket_id + at least 1 item + timestamp
                             last_token = parts[-1]
-                            # Check if last token looks like a timestamp (8 digits starting with 201x or 202x)
-                            if (len(last_token) == 8 and 
-                                last_token.isdigit() and 
-                                last_token.startswith(('2012','2013', '2014', '2015', '2016', '2017', '2018', '2019', '2020', '2021', '2022', '2023', '2024', '2025'))):
+                            if self._is_date(last_token):
                                 logger.info("Detected timestamp format in b2i files")
                                 return True
                         break
@@ -352,55 +337,21 @@ class BasketDataset(Dataset):
         self.R_u2i = self.R_u2i.tocsr()
         
         logger.info("Built interaction matrices")
-        
-        # Build sequence data for GRNN variant
-        if self.variant == "grnn":
-            self._build_sequence_data()
-    
-    def _build_sequence_data(self) -> None:
-        """Build sequence data for GRNN from chronological basket sequences."""
-        logger.info("Building sequence data for GRNN variant")
-        
-        for user_id, basket_ids in self.train_u2b.items():
-            if len(basket_ids) >= 2:  # Need at least 2 baskets for sequence
-                # Store chronological sequence (already in order from train_u2b.txt)
-                self.user_sequences[user_id] = basket_ids
-                self.user_seq_lengths[user_id] = len(basket_ids)
-
-                # If sliding window enabled, precompute per-basket windows
-                if self.sliding_window_config.get('enabled', False):
-                    window_len = int(self.sliding_window_config.get('length', 5))
-                    include_current = bool(self.sliding_window_config.get('include_current_basket', False))
-                    # For within-basket tasks we must not include the current basket in the window
-                    if self.within_basket_task:
-                        include_current = False
-                    for pos, b_id in enumerate(basket_ids):
-                        # Determine window end index
-                        end_idx = pos + (1 if include_current else 0)
-                        start_idx = max(0, end_idx - window_len)
-                        window = basket_ids[start_idx:end_idx]
-                        self.window_sequences[(user_id, b_id)] = window
-        
-        logger.info(f"Built sequences for {len(self.user_sequences)} users")
-        if self.user_sequences:
-            avg_length = sum(self.user_seq_lengths.values()) / len(self.user_seq_lengths)
-            max_length = max(self.user_seq_lengths.values())
-            min_length = min(self.user_seq_lengths.values())
-            logger.info(f"Sequence stats: avg={avg_length:.2f}, min={min_length}, max={max_length}")
     
     def _prepare_dataset(self) -> None:
         """Prepare the dataset for training/testing."""
         self.samples = []
+        train_basket_user = {b: user for user, baskets in self.train_u2b.items() for b in baskets}
+        test_basket_user = {
+            b: user for user, baskets in self.test_u2b.items()
+            for b in (baskets if isinstance(baskets, list) else [baskets])
+        }
         
         if self.mode == "train":
             # Create positive samples from training data
             for basket_id, item_ids in self.train_b2i.items():
                 # Find corresponding user for this basket
-                user_id = None
-                for uid, bids in self.train_u2b.items():
-                    if basket_id in bids:
-                        user_id = uid
-                        break
+                user_id = train_basket_user.get(basket_id)
                 
                 if user_id is not None:
                     for item_id in item_ids:
@@ -410,27 +361,6 @@ class BasketDataset(Dataset):
                             'item_id': item_id,
                             'label': 1.0
                         }
-                        
-                        # Add sequence information for GRNN variant
-                        if self.variant == "grnn" and user_id in self.user_sequences:
-                            if self.sliding_window_config.get('enabled', False):
-                                # Use precomputed sliding window for this (user, basket)
-                                window = self.window_sequences.get((user_id, basket_id), [])
-                                sample['user_sequence'] = window
-                                sample['sequence_length'] = len(window)
-                                # Position within user's full sequence is still informative
-                                if basket_id in self.user_sequences[user_id]:
-                                    sample['basket_position'] = self.user_sequences[user_id].index(basket_id)
-                                else:
-                                    sample['basket_position'] = -1
-                            else:
-                                # Fallback: full user sequence
-                                sample['user_sequence'] = self.user_sequences[user_id]
-                                sample['sequence_length'] = self.user_seq_lengths[user_id]
-                                if basket_id in self.user_sequences[user_id]:
-                                    sample['basket_position'] = self.user_sequences[user_id].index(basket_id)
-                                else:
-                                    sample['basket_position'] = -1  # Not in sequence
                         
                         self.samples.append(sample)
                         
@@ -448,24 +378,6 @@ class BasketDataset(Dataset):
                                 'label': 0.0
                             }
                             
-                            # Add same sequence information for negative samples in GRNN
-                            if self.variant == "grnn" and user_id in self.user_sequences:
-                                if self.sliding_window_config.get('enabled', False):
-                                    window = self.window_sequences.get((user_id, basket_id), [])
-                                    neg_sample['user_sequence'] = window
-                                    neg_sample['sequence_length'] = len(window)
-                                    if basket_id in self.user_sequences[user_id]:
-                                        neg_sample['basket_position'] = self.user_sequences[user_id].index(basket_id)
-                                    else:
-                                        neg_sample['basket_position'] = -1
-                                else:
-                                    neg_sample['user_sequence'] = self.user_sequences[user_id]
-                                    neg_sample['sequence_length'] = self.user_seq_lengths[user_id]
-                                    if basket_id in self.user_sequences[user_id]:
-                                        neg_sample['basket_position'] = self.user_sequences[user_id].index(basket_id)
-                                    else:
-                                        neg_sample['basket_position'] = -1
-                            
                             self.samples.append(neg_sample)
         
         else:  # test mode
@@ -473,27 +385,7 @@ class BasketDataset(Dataset):
             for basket_id, item_ids in self.test_set.items():
                 # Find corresponding user using test user-basket mapping (for next-basket)
                 # or fallback to training mapping (for within-basket)
-                user_id = None
-                
-                if self.test_u2b:
-                    # Next-basket prediction: use test_u2b.txt mapping
-                    for uid, test_baskets in self.test_u2b.items():
-                        if self.multiple_test_baskets:
-                            # TensorFlow mode: test_baskets is a list
-                            if basket_id in test_baskets:
-                                user_id = uid
-                                break
-                        else:
-                            # PyTorch mode: test_baskets is a single basket ID
-                            if test_baskets == basket_id:
-                                user_id = uid
-                                break
-                else:
-                    # Within-basket prediction: search in training mapping
-                    for uid, bids in self.train_u2b.items():
-                        if basket_id in bids:
-                            user_id = uid
-                            break
+                user_id = (test_basket_user or train_basket_user).get(basket_id)
                 
                 if user_id is not None:
                     # Create individual samples for each item (consistent with training)
@@ -505,18 +397,6 @@ class BasketDataset(Dataset):
                             'label': 1.0,       # Ground truth items have label 1
                             'is_test': True     # Mark as test sample
                         }
-
-                        # Attach GRNN sequence window if enabled
-                        if self.variant == "grnn" and self.sliding_window_config.get('enabled', False):
-                            # Prefer a window based on this basket if available, else last W from user history
-                            window = self.window_sequences.get((user_id, basket_id))
-                            if window is None:
-                                user_hist = self.train_u2b.get(user_id, [])
-                                window_len = int(self.sliding_window_config.get('length', 5))
-                                window = user_hist[-window_len:]
-                            sample['user_sequence'] = window
-                            sample['sequence_length'] = len(window)
-                            sample['basket_position'] = -1
 
                         self.samples.append(sample)
                 else:
@@ -570,6 +450,11 @@ class BasketDataset(Dataset):
         return stats
 
 
+def is_validation_user(user_id: int) -> bool:
+    """Half the customers' held-out baskets pick the best model; the other half test it."""
+    return user_id % 2 == 0
+
+
 class BaseDataModule(ABC):
     """
     Abstract base class for data modules.
@@ -599,6 +484,7 @@ class BaseDataModule(ABC):
         
         # Data loaders
         self.train_loader = None
+        self.val_loader = None
         self.test_loader = None
         
         # Dataset statistics
@@ -622,7 +508,8 @@ class BaseDataModule(ABC):
         
         # Create data loaders
         self.train_loader = self._create_train_loader()
-        self.test_loader = self._create_test_loader()
+        self.val_loader = self._create_test_loader(self._held_out_samples(validation=True))
+        self.test_loader = self._create_test_loader(self._held_out_samples(validation=False))
         
         # Variant-specific setup
         self._setup_variant_specific()
@@ -637,8 +524,7 @@ class BaseDataModule(ABC):
             negative_sampling=True,
             filter_training_items=getattr(self.config.evaluation, 'filter_training_items', True),
             multiple_test_baskets=getattr(self.config.evaluation, 'multiple_test_baskets', True),
-            aggregation_method=getattr(self.config.evaluation, 'aggregation_method', 'user_level'),
-            variant=self.config.model.variant  # Pass variant for sequence data
+            aggregation_method=getattr(self.config.evaluation, 'aggregation_method', 'user_level')
         )
     
     def _create_test_dataset(self) -> BasketDataset:
@@ -649,8 +535,7 @@ class BaseDataModule(ABC):
             negative_sampling=False,
             filter_training_items=getattr(self.config.evaluation, 'filter_training_items', True),
             multiple_test_baskets=getattr(self.config.evaluation, 'multiple_test_baskets', True),
-            aggregation_method=getattr(self.config.evaluation, 'aggregation_method', 'user_level'),
-            variant=self.config.model.variant  # Pass variant for sequence data
+            aggregation_method=getattr(self.config.evaluation, 'aggregation_method', 'user_level')
         )
     
     def _create_train_loader(self) -> DataLoader:
@@ -664,10 +549,17 @@ class BaseDataModule(ABC):
             drop_last=True
         )
     
-    def _create_test_loader(self) -> DataLoader:
-        """Create test data loader."""
+    def _held_out_samples(self, validation: bool) -> Subset:
+        """Held-out samples for either the validation customers or the test customers."""
+        samples = self.test_dataset.samples
+        return Subset(self.test_dataset, [
+            i for i, sample in enumerate(samples) if is_validation_user(sample['user_id']) == validation
+        ])
+    
+    def _create_test_loader(self, dataset: Dataset) -> DataLoader:
+        """Create data loader for held-out samples."""
         return create_reproducible_dataloader(
-            self.test_dataset,
+            dataset,
             batch_size=self.config.evaluation.test_batch_size,
             shuffle=False,
             num_workers=self.config.data.num_workers,
@@ -726,76 +618,6 @@ class BaseDataModule(ABC):
         logger.info(f"B2I sparsity: {self.statistics['sparsity_b2i']:.4f}")
         logger.info(f"U2I sparsity: {self.statistics['sparsity_u2i']:.4f}")
         logger.info("=" * 27)
-
-
-def grnn_collate_fn(batch: List[Dict[str, Any]]) -> Dict[str, torch.Tensor]:
-    """
-    Custom collate function for GRNN that handles variable-length sequences.
-    
-    This function properly handles the sequence data added by the enhanced
-    BasketDataset when variant="grnn".
-    
-    Args:
-        batch: List of samples from BasketDataset
-        
-    Returns:
-        Dictionary with batched data including properly padded sequences
-    """
-    # Standard fields that all samples have
-    collated = {
-        'user_id': torch.tensor([sample['user_id'] for sample in batch], dtype=torch.long),
-        'basket_id': torch.tensor([sample['basket_id'] for sample in batch], dtype=torch.long),
-        'item_id': torch.tensor([sample['item_id'] for sample in batch], dtype=torch.long),
-        'label': torch.tensor([sample['label'] for sample in batch], dtype=torch.float),
-    }
-    
-    # Handle sequence data if present (GRNN variant)
-    # Check if any samples have sequence data
-    has_sequence_data = any('user_sequence' in sample for sample in batch)
-    
-    if has_sequence_data:
-        # Extract sequence data, handling samples that may not have it
-        sequences = []
-        seq_lengths = []
-        basket_positions = []
-        
-        for sample in batch:
-            if 'user_sequence' in sample:
-                user_seq = sample['user_sequence']
-                seq_len = sample['sequence_length']
-                basket_pos = sample.get('basket_position', -1)
-            else:
-                # Fallback for samples without sequence data
-                user_seq = [0]  # Dummy sequence
-                seq_len = 1
-                basket_pos = -1
-            
-            sequences.append(user_seq)
-            seq_lengths.append(seq_len)
-            basket_positions.append(basket_pos)
-        
-        # Find maximum sequence length for padding
-        max_seq_len = max(seq_lengths)
-        
-        # Pad sequences to same length
-        padded_sequences = []
-        for seq in sequences:
-            if len(seq) < max_seq_len:
-                # Pad with -1 (will be handled by embedding layer)
-                padded_seq = seq + [-1] * (max_seq_len - len(seq))
-            else:
-                padded_seq = seq[:max_seq_len]  # Truncate if needed
-            padded_sequences.append(padded_seq)
-        
-        # Add sequence data to collated batch
-        collated.update({
-            'user_sequence': torch.tensor(padded_sequences, dtype=torch.long),
-            'sequence_length': torch.tensor(seq_lengths, dtype=torch.long),
-            'basket_position': torch.tensor(basket_positions, dtype=torch.long),
-            'max_sequence_length': max_seq_len
-        })
-    
-    return collated
 
 
 if __name__ == "__main__":

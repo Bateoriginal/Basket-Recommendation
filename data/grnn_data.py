@@ -24,7 +24,6 @@ import torch
 from torch.nn.utils.rnn import pad_sequence
 
 from .mitgnn_data import MITGNNDataModule
-from .base_data import grnn_collate_fn
 from utils.config import Config
 
 
@@ -202,38 +201,6 @@ class GRNNDataModule(MITGNNDataModule):
         
         logger.info("GRNN data setup completed")
     
-    def _create_train_dataset(self):
-        """Create training dataset with GRNN variant support."""
-        from .base_data import BasketDataset
-        
-        return BasketDataset(
-            data_path=self.data_path,
-            mode="train",
-            negative_sampling=True,
-            filter_training_items=getattr(self.config.evaluation, 'filter_training_items', True),
-            multiple_test_baskets=getattr(self.config.evaluation, 'multiple_test_baskets', True),
-            aggregation_method=getattr(self.config.evaluation, 'aggregation_method', 'user_level'),
-            variant="grnn",  # Explicitly pass GRNN variant
-            sliding_window_config=getattr(self.config.data, 'sliding_window', {}),
-            within_basket_task=self.config.data.within_basket
-        )
-    
-    def _create_test_dataset(self):
-        """Create test dataset with GRNN variant support."""
-        from .base_data import BasketDataset
-        
-        return BasketDataset(
-            data_path=self.data_path,
-            mode="test",
-            negative_sampling=False,
-            filter_training_items=getattr(self.config.evaluation, 'filter_training_items', True),
-            multiple_test_baskets=getattr(self.config.evaluation, 'multiple_test_baskets', True),
-            aggregation_method=getattr(self.config.evaluation, 'aggregation_method', 'user_level'),
-            variant="grnn",  # Explicitly pass GRNN variant
-            sliding_window_config=getattr(self.config.data, 'sliding_window', {}),
-            within_basket_task=self.config.data.within_basket
-        )
-    
     def _setup_sequential_data(self) -> None:
         """Set up sequential data processors."""
         # Create sequential processors for train and test
@@ -290,7 +257,8 @@ class GRNNDataModule(MITGNNDataModule):
             'rnn_hidden_dim': self.rnn_hidden_dim,
             'rnn_num_layers': self.rnn_num_layers,
             'sequence_max_length': self.sequence_max_length,
-            'rnn_type': self.rnn_type
+            'rnn_type': self.rnn_type,
+            'user_baskets': self.train_dataset.train_u2b
         })
         
         return config
@@ -328,42 +296,6 @@ class GRNNDataModule(MITGNNDataModule):
             'rnn_num_layers': self.rnn_num_layers,
             'rnn_type': self.rnn_type
         }
-    
-    def _create_train_loader(self):
-        """Create training data loader with GRNN-specific collate function."""
-        from torch.utils.data import DataLoader
-        from utils.reproducibility import set_random_seed
-        
-        # Set seed for reproducibility
-        set_random_seed(self.config.system.seed)
-        
-        return DataLoader(
-            self.train_dataset,
-            batch_size=self.config.data.batch_size,
-            shuffle=True,
-            num_workers=self.config.data.num_workers,
-            pin_memory=self.config.data.pin_memory,
-            drop_last=True,
-            collate_fn=grnn_collate_fn  # Use GRNN-specific collate function
-        )
-    
-    def _create_test_loader(self):
-        """Create test data loader with GRNN-specific collate function."""
-        from torch.utils.data import DataLoader
-        from utils.reproducibility import set_random_seed
-        
-        # Set seed for reproducibility
-        set_random_seed(self.config.system.seed)
-        
-        return DataLoader(
-            self.test_dataset,
-            batch_size=self.config.evaluation.test_batch_size,
-            shuffle=False,
-            num_workers=self.config.data.num_workers,
-            pin_memory=self.config.data.pin_memory,
-            drop_last=False,
-            collate_fn=grnn_collate_fn  # Use GRNN-specific collate function
-        )
     
     def validate_sequence_data(self) -> bool:
         """

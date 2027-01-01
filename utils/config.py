@@ -30,15 +30,13 @@ class GRNNConfig(BaseModel):
 
 class TGNConfig(BaseModel):
     """TGN-specific configuration."""
-    temporal_dim: int = Field(2, description="Temporal embedding dimension")
-    temporal_encoding: str = Field("cosine", description="Temporal encoding method")
-    temporal_normalization: str = Field("raw", description="Temporal normalization type")
-    temporal_weight: float = Field(1.0, description="Weight for temporal features")
+    temporal_periods: List[float] = Field([7, 30, 365, 3650], description="Cycles in the time embedding, in days")
+    temporal_weight: float = Field(1.0, description="Weight of the time embedding")
     
-    @validator('temporal_encoding')
-    def validate_temporal_encoding(cls, v):
-        if v not in ['cosine', 'sinusoidal', 'learned']:
-            raise ValueError(f"temporal_encoding must be one of: cosine, sinusoidal, learned")
+    @validator('temporal_periods')
+    def validate_temporal_periods(cls, v):
+        if not v or min(v) <= 0:
+            raise ValueError("temporal_periods must list at least one positive number of days")
         return v
 
 
@@ -53,6 +51,10 @@ class ModelConfig(BaseModel):
     sigma: float = Field(0.9, description="User-basket factor")
     # Prediction head control ('mlp' or 'dot_product')
     prediction_method: str = Field("mlp", description="Prediction head: 'mlp' or 'dot_product'")
+    use_explicit_regularization: bool = Field(
+        False, description="Regularize only the embeddings used in each batch, as the original MITGNN does"
+    )
+    regularization_weight: float = Field(0.001, description="Weight for explicit regularization")
     # Multimodal features
     use_price: bool = Field(False, description="Use price embedding for items if available")
     
@@ -170,6 +172,9 @@ class EvaluationConfig(BaseModel):
     top_k: List[int] = Field([5, 10, 20, 50])
     test_batch_size: int = Field(1000, description="Test batch size")
     eval_frequency: int = Field(1, description="Evaluation frequency")
+    filter_training_items: bool = Field(
+        True, description="Score only items the user has not bought in training"
+    )
     prediction_analysis: Optional[Dict[str, Any]] = Field(
         default_factory=lambda: {
             "enabled": False,
@@ -229,7 +234,7 @@ class Config(BaseModel):
     data: DataConfig
     training: TrainingConfig
     evaluation: EvaluationConfig
-    system: SystemConfig
+    system: SystemConfig = Field(default_factory=SystemConfig)
     plugins: Optional[Dict[str, Any]] = None
     paths: Optional[Dict[str, Any]] = None
     future_improvements: Optional[Dict[str, Any]] = None
@@ -297,10 +302,6 @@ def _load_config_with_inheritance(config_path: Union[str, Path],
     
     config_path = Path(config_path)
     
-    # Set configs root if not provided
-    if configs_root is None:
-        configs_root = config_path.parent.parent if config_path.parent.name == "base" else config_path.parent
-    
     # Resolve absolute path for circular import detection
     abs_config_path = config_path.resolve()
     if abs_config_path in _visited:
@@ -316,6 +317,12 @@ def _load_config_with_inheritance(config_path: Union[str, Path],
     
     # Check for base config inheritance
     if 'base_config' in current_config:
+        # The configs root is the nearest folder above this file that contains the base config
+        if configs_root is None:
+            configs_root = next(
+                (folder for folder in abs_config_path.parents if (folder / current_config['base_config']).exists()),
+                config_path.parent
+            )
         base_config_path = configs_root / current_config['base_config']
         
         # Recursively load base config

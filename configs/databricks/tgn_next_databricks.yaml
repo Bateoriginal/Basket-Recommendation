@@ -1,0 +1,20 @@
+# TGN next-basket run on Databricks (see databricks.yml and databricks_job.py)
+base_config: "tgn_next.yaml"
+
+data:
+  data_path: "/Volumes/workspace/default/basket/data/tgn"
+  datagroup: "grocery"
+  dataset: "groceries_data_v0"
+  num_workers: 0
+
+training:
+  lr: 0.005
+  epochs: 4
+
+# Volumes do not support appending, so the run writes to local disk.
+# databricks_job.py copies this folder to the volume when the run ends.
+paths:
+  output_dir: "/tmp/basket_run"
+
+system:
+  log_dir: "/tmp/basket_run/logs"

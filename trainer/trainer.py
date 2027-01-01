@@ -20,6 +20,7 @@ import numpy as np
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
+from utils.checkpoint import load_checkpoint
 from utils.config import Config
 from utils.logger import MetricsLogger, TimedLogger
 from utils.reproducibility import get_device, setup_multi_gpu_environment
@@ -326,8 +327,8 @@ class UnifiedTrainer:
                     self.scheduler.step()
         
         # Final evaluation and save
-        self._final_evaluation()
         self._save_checkpoint(self.current_epoch, is_final=True)
+        self._final_evaluation()
         
         if self.tensorboard_writer:
             self.tensorboard_writer.close()
@@ -512,8 +513,8 @@ class UnifiedTrainer:
         """
         self.model.eval()
         
-        # Use test loader for evaluation
-        data_loader = self.data_module.test_loader
+        # Validation customers pick the best model, so test customers stay unseen
+        data_loader = self.data_module.val_loader if mode == "val" else self.data_module.test_loader
         
         with TimedLogger(logger, f"Evaluation ({mode})"):
             with torch.no_grad():
@@ -582,6 +583,7 @@ class UnifiedTrainer:
         # Step 2: For each user-basket pair, get full item rankings
         all_rankings = []
         all_ground_truths = []
+        evaluated_pairs = []
         
         # Process in batches for efficiency
         batch_size = 64
@@ -612,6 +614,11 @@ class UnifiedTrainer:
                 if getattr(self.config.evaluation, 'filter_training_items', True) and user_id in train_user_items:
                     user_training_items = set(train_user_items[user_id])
                     
+                    # Items that cannot be recommended must not count as misses either
+                    ground_truth_items = [i for i in ground_truth_items if i not in user_training_items]
+                    if not ground_truth_items:
+                        continue
+                    
                     # Create filtered item list (exclude training items)
                     candidate_items = []
                     candidate_scores = []
@@ -636,13 +643,14 @@ class UnifiedTrainer:
                 
                 all_rankings.append(item_rankings)
                 all_ground_truths.append(ground_truth_items)
+                evaluated_pairs.append((user_id, basket_id))
         
         # Step 3: Use prediction analyzer if enabled
         if self.prediction_analyzer.enabled:
             self.prediction_analyzer.analyze_predictions(
                 rankings=all_rankings,
                 ground_truths=all_ground_truths,
-                user_basket_pairs=user_basket_pairs,
+                user_basket_pairs=evaluated_pairs,
                 mode=mode,
                 epoch=self.current_epoch # add epoch
             )
@@ -814,7 +822,8 @@ class UnifiedTrainer:
             is_best = True
         
         if is_best:
-            self.best_metric = current_metric
+            # Plain float: torch.load rejects NumPy scalars by default since PyTorch 2.6
+            self.best_metric = float(current_metric)
             self.best_epoch = epoch
             self.early_stopping_counter = 0
             
@@ -866,7 +875,7 @@ class UnifiedTrainer:
         if not checkpoint_path.exists():
             raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
         
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        checkpoint = load_checkpoint(checkpoint_path, self.device)
         
         # Load model state (handle DataParallel models)
         model_to_load = self.model.module if hasattr(self.model, 'module') else self.model
@@ -890,6 +899,11 @@ class UnifiedTrainer:
     def _final_evaluation(self) -> None:
         """Perform final evaluation on test set."""
         if self.current_epoch >= self.config.training.test_start_epoch:
+            if self.best_metric is not None:
+                # Report the model that was selected, not whichever epoch came last
+                checkpoint = load_checkpoint(self.checkpoint_dir / "best_model.pth", self.device)
+                self._unwrap_model().load_state_dict(checkpoint['model_state_dict'])
+                logger.info(f"Testing best model from epoch {self.best_epoch}")
             logger.info("Performing final test evaluation")
             test_metrics = self.evaluate(mode="test")
             self.metrics_logger.log_evaluation_metrics(test_metrics, "test")

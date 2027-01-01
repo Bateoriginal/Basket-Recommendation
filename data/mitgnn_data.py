@@ -157,27 +157,6 @@ class MITGNNDataModule(BaseDataModule):
         R_u2b = self.train_dataset.R_u2b
         R_b2i = self.train_dataset.R_b2i
         
-        # Try to load cached normalized matrices first
-        cache_dir = self.data_path.parent / "cache" 
-        cache_dir.mkdir(exist_ok=True)
-        
-        cache_prefix = f"{self.datagroup}_{self.dataset}_{self.adj_type}"
-        u2b_cache_file = cache_dir / f"{cache_prefix}_norm_adj_u2b.npz"
-        b2i_cache_file = cache_dir / f"{cache_prefix}_norm_adj_b2i.npz"
-        
-        # Check if cached files exist and are newer than data files
-        use_cache = self._should_use_cache([u2b_cache_file, b2i_cache_file])
-        
-        if use_cache:
-            logger.info("Loading cached normalized adjacency matrices...")
-            try:
-                self.norm_adj_u2b = sp.load_npz(str(u2b_cache_file))
-                self.norm_adj_b2i = sp.load_npz(str(b2i_cache_file))
-                logger.info("Successfully loaded cached adjacency matrices")
-                return
-            except Exception as e:
-                logger.warning(f"Failed to load cache: {e}. Computing from scratch...")
-        
         # Normalize adjacency matrices based on adj_type
         logger.info(f"Computing normalized adjacency matrices with type: {self.adj_type}")
         
@@ -202,16 +181,6 @@ class MITGNNDataModule(BaseDataModule):
             
         else:
             raise ValueError(f"Unknown adjacency type: {self.adj_type}")
-        
-        # Cache the normalized matrices for future use
-        if self.adj_type != "plain":
-            try:
-                logger.info("Caching normalized adjacency matrices...")
-                sp.save_npz(str(u2b_cache_file), self.norm_adj_u2b)
-                sp.save_npz(str(b2i_cache_file), self.norm_adj_b2i)
-                logger.info("Successfully cached adjacency matrices")
-            except Exception as e:
-                logger.warning(f"Failed to cache matrices: {e}")
         
         logger.info(f"Processed adjacency matrices with type: {self.adj_type}")
     
@@ -287,25 +256,6 @@ class MITGNNDataModule(BaseDataModule):
         logger.debug(f'Generated laplacian norm adjacency matrix in {elapsed:.2f}s.')
         return norm_adj.tocsr()
     
-    def _should_use_cache(self, cache_files: List[Path]) -> bool:
-        """
-        Check if cached adjacency matrices should be used.
-        
-        Args:
-            cache_files: List of cache file paths to check
-            
-        Returns:
-            True if cache should be used, False otherwise
-        """
-        # Check if all cache files exist
-        for cache_file in cache_files:
-            if not cache_file.exists():
-                return False
-        
-        # For now, always use cache if files exist
-        # In the future, could add timestamp checking against data files
-        return True
-    
     def _create_combined_adjacency(self) -> None:
         """
         Create combined user-basket-item adjacency matrix for joint learning.
@@ -329,22 +279,12 @@ class MITGNNDataModule(BaseDataModule):
         R_u2b = self.train_dataset.R_u2b
         R_b2i = self.train_dataset.R_b2i
         
-        # Create combined adjacency matrix using LIL format for efficient construction
-        combined_adj = sp.lil_matrix((total_nodes, total_nodes), dtype=np.float32)
-        
-        logger.info("Adding user-basket connections...")
-        # User-Basket connections
-        combined_adj[0:n_users, n_users:n_users+n_baskets] = R_u2b
-        combined_adj[n_users:n_users+n_baskets, 0:n_users] = R_u2b.T
-        
-        logger.info("Adding basket-item connections...")
-        # Basket-Item connections
-        combined_adj[n_users:n_users+n_baskets, n_users+n_baskets:] = R_b2i
-        combined_adj[n_users+n_baskets:, n_users:n_users+n_baskets] = R_b2i.T
-        
-        # Convert to CSR for efficient operations
-        logger.info("Converting to CSR format...")
-        combined_adj = combined_adj.tocsr()
+        # Built from the sparse blocks directly: filling a matrix by slices needs 18 GB on the multimodal data
+        combined_adj = sp.bmat([
+            [None, R_u2b, None],
+            [R_u2b.T, None, R_b2i],
+            [None, R_b2i.T, None],
+        ], format='csr', dtype=np.float32)
         
         # For combined matrices, original TensorFlow always:
         # 1. Adds self-loops: adj_mat + sp.eye(adj_mat.shape[0])

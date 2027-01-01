@@ -304,139 +304,6 @@ class AttentionLayer(nn.Module):
         return output
 
 
-class TemporalEncoder(nn.Module):
-    """
-    Temporal encoding layer for TGN models.
-    
-    This layer creates time-aware representations by encoding temporal
-    information into the embeddings.
-    """
-    
-    def __init__(self,
-                 embed_dim: int,
-                 temporal_dim: int = 2,
-                 temporal_encoding: str = "cosine",
-                 temporal_normalization: str = "raw"):
-        """
-        Initialize temporal encoder.
-        
-        Args:
-            embed_dim: Embedding dimension
-            temporal_dim: Temporal encoding dimension
-            temporal_encoding: How to encode time ("cosine", "learned", "sinusoidal")
-            temporal_normalization: How to normalize timestamps ("raw", "minmax", "zscore")
-        """
-        super(TemporalEncoder, self).__init__()
-        
-        self.embed_dim = embed_dim
-        self.temporal_dim = temporal_dim
-        self.temporal_encoding = temporal_encoding
-        self.temporal_normalization = temporal_normalization
-        
-        if temporal_encoding == "learned":
-            self.temporal_projection = nn.Linear(temporal_dim, embed_dim)
-        
-        self.fusion_layer = nn.Linear(embed_dim + temporal_dim, embed_dim)
-        
-    def forward(self, 
-                embeddings: torch.Tensor,
-                timestamps: torch.Tensor) -> torch.Tensor:
-        """
-        Forward pass of temporal encoder.
-        
-        Args:
-            embeddings: Input embeddings [batch_size, embed_dim]
-            timestamps: Raw timestamps [batch_size] or [batch_size, 1]
-            
-        Returns:
-            Temporally-encoded embeddings [batch_size, embed_dim]
-        """
-        batch_size = embeddings.size(0)
-        
-        # Ensure timestamps have correct shape [batch_size, 1]
-        if timestamps.dim() == 1:
-            timestamps = timestamps.unsqueeze(1)  # [batch_size, 1]
-        
-        # Normalize timestamps if needed
-        normalized_timestamps = self._normalize_timestamps(timestamps)
-        
-        # Create temporal encodings
-        if self.temporal_encoding == "cosine":
-            # Cosine temporal encoding
-            temporal_encodings = []
-            for i in range(self.temporal_dim):
-                freq = 1.0 / (10000 ** (2 * i / self.temporal_dim))
-                if i % 2 == 0:
-                    encoding = torch.cos(normalized_timestamps * freq)
-                else:
-                    encoding = torch.sin(normalized_timestamps * freq)
-                temporal_encodings.append(encoding)
-            
-            temporal_features = torch.cat(temporal_encodings, dim=1)  # [batch_size, temporal_dim]
-        
-        elif self.temporal_encoding == "learned":
-            # Learnable temporal encoding
-            temporal_features = self.temporal_projection(normalized_timestamps)  # [batch_size, embed_dim]
-            # For learned encoding, we return directly without concatenation
-            combined = torch.cat([embeddings, temporal_features], dim=1)
-            return self.fusion_layer(combined)
-        
-        elif self.temporal_encoding == "sinusoidal":
-            # Simple sinusoidal encoding
-            temporal_encodings = []
-            for i in range(self.temporal_dim):
-                freq = (i + 1) * torch.pi
-                encoding = torch.sin(normalized_timestamps * freq)
-                temporal_encodings.append(encoding)
-            
-            temporal_features = torch.cat(temporal_encodings, dim=1)  # [batch_size, temporal_dim]
-        
-        else:
-            # Raw timestamps (no encoding, just repeat to match temporal_dim)
-            temporal_features = normalized_timestamps.repeat(1, self.temporal_dim)
-        
-        # Concatenate embeddings with temporal features
-        combined = torch.cat([embeddings, temporal_features], dim=1)
-        
-        # Fuse temporal and embedding information
-        output = self.fusion_layer(combined)
-        
-        return output
-    
-    def _normalize_timestamps(self, timestamps: torch.Tensor) -> torch.Tensor:
-        """
-        Normalize timestamps based on temporal_normalization setting.
-        
-        Args:
-            timestamps: Raw timestamps [batch_size, 1]
-            
-        Returns:
-            Normalized timestamps [batch_size, 1]
-        """
-        if self.temporal_normalization == "raw":
-            return timestamps
-        
-        elif self.temporal_normalization == "minmax":
-            # Min-max normalization to [0, 1]
-            min_val = timestamps.min()
-            max_val = timestamps.max()
-            if max_val == min_val:
-                return torch.zeros_like(timestamps)
-            return (timestamps - min_val) / (max_val - min_val)
-        
-        elif self.temporal_normalization == "zscore":
-            # Z-score normalization
-            mean_val = timestamps.mean()
-            std_val = timestamps.std()
-            if std_val == 0:
-                return torch.zeros_like(timestamps)
-            return (timestamps - mean_val) / std_val
-        
-        else:
-            # Default to raw
-            return timestamps
-
-
 class SequentialEncoder(nn.Module):
     """
     Sequential encoder using RNN for GRNN models.
@@ -547,52 +414,6 @@ class SequentialEncoder(nn.Module):
         return output_sequences, final_output
 
 
-class LearnedTemporalEncoder(nn.Module):
-    """Encodes temporal features using a learned linear projection."""
-    def __init__(self, temporal_dim, embed_dim):
-        super().__init__()
-        self.temporal_dim = temporal_dim
-        self.embed_dim = embed_dim
-        
-        # Project timestamp into the temporal feature dimension
-        self.feature_projection = nn.Linear(1, temporal_dim)
-        
-        # Projects temporal features to the main embedding dimension
-        self.temporal_projection = nn.Linear(temporal_dim, embed_dim)
-        
-        # Fusion layer to combine temporal features with item embeddings
-        self.fusion_layer = nn.Linear(embed_dim * 2, embed_dim)
-
-    def forward(self, item_emb, normalized_timestamps):
-        """
-        Forward pass for the learned temporal encoder.
-
-        Args:
-            item_emb (torch.Tensor): Item embeddings of shape [batch_size, embed_dim].
-            normalized_timestamps (torch.Tensor): Normalized timestamps of shape [batch_size, 1].
-        
-        Returns:
-            torch.Tensor: Enhanced item embeddings of shape [batch_size, embed_dim].
-        """
-        # Ensure timestamps have a feature dimension
-        if normalized_timestamps.dim() == 1:
-            normalized_timestamps = normalized_timestamps.unsqueeze(-1)
-            
-        # [batch_size, 1] -> [batch_size, temporal_dim]
-        temporal_features_base = F.relu(self.feature_projection(normalized_timestamps))
-
-        # [batch_size, temporal_dim] -> [batch_size, embed_dim]
-        temporal_features = self.temporal_projection(temporal_features_base)
-        
-        # Combine item and temporal features
-        combined_features = torch.cat([item_emb, temporal_features], dim=1)  # [batch_size, embed_dim * 2]
-        
-        # Fuse and return
-        fused_embedding = self.fusion_layer(combined_features)  # [batch_size, embed_dim]
-        
-        return fused_embedding
-
-
 def create_sparse_tensor(sparse_matrix: sp.csr_matrix, device: torch.device) -> torch.sparse.FloatTensor:
     """
     Convert scipy sparse matrix to PyTorch sparse tensor.
@@ -635,8 +456,6 @@ if __name__ == "__main__":
         print("✓ AttentionLayer created")
         
         # Test temporal encoder
-        te = TemporalEncoder(64, temporal_dim=2)
-        print("✓ TemporalEncoder created")
         
         # Test sequential encoder
         se = SequentialEncoder(64, 32, rnn_type="LSTM")
