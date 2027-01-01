@@ -130,6 +130,27 @@ predictor.recommend(user_id=42, k=10)
 `evaluation.filter_training_items` is `false`, as in the `*_next.yaml` configs. When it is `true`, items
 the customer already bought are left out of both the ranking and the expected answers.
 
+### Running on Databricks
+
+`databricks.yml` defines a serverless job that trains TGN and compares it with the baselines
+(`databricks_job.py`, using `configs/databricks/tgn_next_databricks.yaml`). It needs the
+[Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install) and a signed-in profile.
+
+```bash
+# Once: create the volume and upload the data
+databricks volumes create workspace default basket MANAGED
+databricks fs cp -r <data>/tgn/grocery/groceries_data_v0/next_basket \
+  dbfs:/Volumes/workspace/default/basket/data/tgn/grocery/groceries_data_v0/next_basket
+
+# Each run: upload the code, then run the job
+databricks bundle deploy
+databricks bundle run tgn_next
+```
+
+Results are printed in the run's output. Checkpoints and logs are copied to
+`/Volumes/workspace/default/basket/runs/`. To use another catalog, schema or profile, change the
+paths in those three files.
+
 ## ⚙️ Configuration
 
 The entire pipeline is controlled through a single YAML file. Key sections:

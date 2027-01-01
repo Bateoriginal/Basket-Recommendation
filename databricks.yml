@@ -1,0 +1,39 @@
+# Runs the pipeline on Databricks as a serverless job.
+#   databricks bundle deploy    uploads this folder and creates the job
+#   databricks bundle run tgn_next
+# Data and kept runs live in the volume /Volumes/workspace/default/basket.
+bundle:
+  name: basket-recommendation
+
+sync:
+  exclude:
+    - .vscode
+    - configs/local
+    - tests
+
+resources:
+  jobs:
+    tgn_next:
+      name: basket-tgn-next
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "6"
+            dependencies:
+              - torch==2.8.0
+              - tensorboard==2.20.0  # newer ones need a newer protobuf than the environment has
+      tasks:
+        - task_key: train_and_compare
+          environment_key: default
+          spark_python_task:
+            python_file: databricks_job.py
+            parameters:
+              - ${workspace.file_path}
+              - configs/databricks/tgn_next_databricks.yaml
+
+targets:
+  dev:
+    default: true
+    mode: development
+    workspace:
+      profile: DEFAULT
